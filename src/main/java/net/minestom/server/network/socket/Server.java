@@ -153,6 +153,7 @@ public final class Server {
         Objects.requireNonNull(connection, "connection cannot be null");
         try {
             while (!stop) {
+                boolean flushFailed = false;
                 try {
                     connection.flushSync();
                 } catch (ClosedChannelException | EOFException _) {
@@ -164,10 +165,11 @@ public final class Server {
                 } catch (Throwable e) {
                     MinecraftServer.getExceptionManager().handleException(e);
                     connection.disconnect();
+                    flushFailed = true;
                 }
                 if (!connection.isOnline()) {
                     try {
-                        connection.flushSync();
+                        if (!flushFailed) connection.flushSync();
                     } catch (IOException _) {
                         // Ignore IO errors
                     } finally {

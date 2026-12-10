@@ -4,6 +4,8 @@ import net.minestom.server.MinecraftServer;
 import net.minestom.server.network.ConnectionState;
 import net.minestom.server.network.NetworkBuffer;
 import net.minestom.server.network.packet.client.ClientPacket;
+import net.minestom.server.network.packet.server.BufferedPacket;
+import net.minestom.server.network.packet.server.FramedPacket;
 import net.minestom.server.network.packet.server.ServerPacket;
 import net.minestom.server.property.ServerProperties;
 import net.minestom.server.registry.Registries;
@@ -234,9 +236,13 @@ public final class PacketWriting {
                 buffer.writeIndex(index);
                 if (written < minWrite) {
                     // Try again with a bigger buffer
-                    final long newSize = Math.min(buffer.capacity() * 2, ServerProperties.MAX_PACKET_SIZE.get());
-                    if (newSize == buffer.capacity()) break; // We reached the maximum size
-                    buffer.resize(newSize);
+                    final int limit = ServerProperties.MAX_PACKET_SIZE.get();
+                    final long capacity = buffer.capacity();
+                    if (capacity >= limit) {
+                        if (index > 0) break; // Flush preceding packets before trying again with an empty buffer
+                        throw packetTooLarge(packet, capacity, limit);
+                    }
+                    buffer.resize(Math.min(Math.max(1, capacity * 2), limit));
                 } else {
                     // At least one packet has been written
                     // Not worth resizing to fit more, we'll try again next flush
@@ -244,5 +250,17 @@ public final class PacketWriting {
                 }
             }
         }
+    }
+
+    private static IllegalStateException packetTooLarge(Object packet, long capacity, int limit) {
+        String name = packet.getClass().getName();
+        String size = switch (packet) {
+            case BufferedPacket buffered -> Long.toString(buffered.length());
+            case FramedPacket framed -> Long.toString(framed.body().capacity());
+            default -> "more than " + capacity;
+        };
+        if (packet instanceof FramedPacket framed) name = framed.packet().getClass().getName();
+        return new IllegalStateException("Packet too large: %s requires %s bytes in the write buffer (max packet size: %d bytes)"
+                .formatted(name, size, limit));
     }
 }
