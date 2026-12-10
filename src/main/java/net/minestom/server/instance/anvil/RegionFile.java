@@ -120,7 +120,7 @@ final class RegionFile implements AutoCloseable {
 
             // Write the chunk data
             file.seek((long) firstSector * SECTOR_SIZE);
-            file.writeInt(chunkLength);
+            file.writeInt(chunkLength - Integer.BYTES); // Exclude the length field itself
             file.writeByte(COMPRESSION_ZLIB);
             file.write(dataBytes);
 
