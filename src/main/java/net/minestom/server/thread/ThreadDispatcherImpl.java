@@ -60,6 +60,16 @@ final class ThreadDispatcherImpl<P, E extends Tickable> implements ThreadDispatc
                         (update == null ? "null" : update.getClass().getSimpleName()));
             }
         });
+        for (TickThread thread : threads) {
+            final Throwable failure = thread.terminalFailure();
+            if (failure != null) {
+                throw new IllegalStateException("Tick thread " + thread.getName() + " terminated after a failure", failure);
+            }
+            if (!thread.isAlive() && !thread.stopRequested()
+                    && (thread.getState() != Thread.State.NEW || !thread.entries.isEmpty())) {
+                throw new IllegalStateException("Tick thread " + thread.getName() + " is not running");
+            }
+        }
         // Tick all partitions
         CountDownLatch latch = new CountDownLatch(threads.size());
         for (TickThread thread : threads) thread.startTick(latch, time);

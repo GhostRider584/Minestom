@@ -5,6 +5,7 @@ import net.minestom.server.Tickable;
 import net.minestom.server.entity.Entity;
 import net.minestom.server.instance.Chunk;
 import org.jetbrains.annotations.ApiStatus;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,6 +24,7 @@ import java.util.concurrent.locks.ReentrantLock;
 public class TickThread extends MinestomThread {
     private final ReentrantLock lock = new ReentrantLock();
     private volatile boolean stop;
+    private volatile @Nullable Throwable terminalFailure;
 
     private final AtomicReference<CountDownLatch> latchRef = new AtomicReference<>();
     private volatile long tickTimeNanos;
@@ -49,18 +51,31 @@ public class TickThread extends MinestomThread {
                 continue;
             }
             final ReentrantLock lock = this.lock;
-            lock.lock();
             try {
-                tick();
-            } catch (Exception e) {
-                MinecraftServer.getExceptionManager().handleException(e);
+                lock.lock();
+                try {
+                    tick();
+                } finally {
+                    lock.unlock();
+                    // #acquire() callbacks
+                }
+            } catch (Throwable e) {
+                reportFailure(e);
             } finally {
-                lock.unlock();
-                // #acquire() callbacks
+                this.latchRef.set(null);
+                latch.countDown();
             }
-            this.latchRef.set(null);
-            latch.countDown();
+            if (terminalFailure != null) return;
             LockSupport.park(this);
+        }
+    }
+
+    private void reportFailure(Throwable failure) {
+        try {
+            MinecraftServer.getExceptionManager().handleException(failure);
+        } catch (Throwable handlerFailure) {
+            if (handlerFailure != failure) handlerFailure.addSuppressed(failure);
+            terminalFailure = handlerFailure;
         }
     }
 
@@ -81,7 +96,8 @@ public class TickThread extends MinestomThread {
                     assert assertElement(element);
                     element.tick(tickTime);
                 } catch (Throwable e) {
-                    MinecraftServer.getExceptionManager().handleException(e);
+                    reportFailure(e);
+                    if (terminalFailure != null) return;
                 }
             }
         }
@@ -94,6 +110,10 @@ public class TickThread extends MinestomThread {
     }
 
     void startTick(CountDownLatch latch, long tickTimeNanos) {
+        if (stop || entries.isEmpty()) {
+            latch.countDown();
+            return;
+        }
         CountDownLatch update = latchRef
                 .updateAndGet(prevLatch -> prevLatch == null || prevLatch.getCount() == 0 ? latch : prevLatch);
         if (update != latch) {
@@ -104,11 +124,6 @@ public class TickThread extends MinestomThread {
                 throw new RuntimeException(e);
             }
             startTick(latch, tickTimeNanos);
-            return;
-        }
-        if (stop || entries.isEmpty()) {
-            // Nothing to tick
-            latch.countDown();
             return;
         }
         this.tickTimeNanos = tickTimeNanos;
@@ -127,6 +142,14 @@ public class TickThread extends MinestomThread {
 
     public long getTick() {
         return tickNum;
+    }
+
+    @Nullable Throwable terminalFailure() {
+        return terminalFailure;
+    }
+
+    boolean stopRequested() {
+        return stop;
     }
 
     void shutdown() {
