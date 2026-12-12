@@ -24,6 +24,7 @@ public class UseItemListener {
         PlayerPositionListener.playerRotation(player, packet.yaw(), packet.pitch());
 
         final PlayerHand hand = packet.hand();
+        final byte heldSlot = player.getHeldSlot();
         final ItemStack itemStack = player.getItemInHand(hand);
         final Material material = itemStack.material();
         final Consumable consumable = itemStack.get(DataComponents.CONSUMABLE);
@@ -68,6 +69,9 @@ public class UseItemListener {
             useAnimation = ItemAnimation.SPEAR;
         }
 
+        final Equippable equippable = itemStack.get(DataComponents.EQUIPPABLE);
+        final ItemStack equipped = equippable != null && equippable.swappable() && equippable.slot().isArmor()
+                ? player.getEquipment(equippable.slot()) : null;
         boolean usingMainHand = player.getItemUseHand() == PlayerHand.MAIN && hand == PlayerHand.OFF;
         PlayerUseItemEvent useItemEvent = new PlayerUseItemEvent(player, hand, itemStack,
                 usingMainHand ? 0 : useItemTime);
@@ -94,12 +98,11 @@ public class UseItemListener {
         }
 
         // If the item was not usable, we can try to do an equipment swap with it.
-        final Equippable equippable = itemStack.get(DataComponents.EQUIPPABLE);
-        if (equippable == null || !equippable.swappable() || equippable.slot().armorSlot() <= 0) return;
-
-        final ItemStack currentlyEquipped = player.getEquipment(equippable.slot());
-        player.setEquipment(equippable.slot(), itemStack);
-        player.setItemInHand(hand, currentlyEquipped);
+        if (equipped == null) return;
+        if (!playerInventory.swapArmor(player, hand, heldSlot, equippable.slot(), itemStack, equipped)) {
+            playerInventory.update(player);
+            return;
+        }
         AnimationListener.interactionSwing(player, hand, itemStack);
     }
 

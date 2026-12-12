@@ -2,19 +2,24 @@ package net.minestom.server.inventory;
 
 import net.minestom.server.entity.EquipmentSlot;
 import net.minestom.server.entity.Player;
+import net.minestom.server.entity.PlayerHand;
 import net.minestom.server.event.EventDispatcher;
+import net.minestom.server.event.inventory.InventoryItemChangeEvent;
 import net.minestom.server.event.item.EntityEquipEvent;
 import net.minestom.server.inventory.click.ClickType;
 import net.minestom.server.inventory.click.InventoryClickResult;
 import net.minestom.server.item.ItemStack;
+import net.minestom.server.network.packet.server.play.EntityEquipmentPacket;
 import net.minestom.server.network.packet.server.play.SetCursorItemPacket;
 import net.minestom.server.network.packet.server.play.SetPlayerInventorySlotPacket;
 import net.minestom.server.network.packet.server.play.SetSlotPacket;
 import net.minestom.server.network.packet.server.play.WindowItemsPacket;
 import net.minestom.server.utils.validate.Check;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
+import java.util.Map;
 
 import static net.minestom.server.utils.inventory.PlayerInventoryUtils.BOOTS_SLOT;
 import static net.minestom.server.utils.inventory.PlayerInventoryUtils.CHESTPLATE_SLOT;
@@ -84,6 +89,41 @@ public non-sealed class PlayerInventory extends AbstractInventory {
         if (slotId < 0) Check.fail("PlayerInventory does not support {0} equipment", slot);
 
         setItemStack(slotId, itemStack);
+    }
+
+    @ApiStatus.Internal
+    public boolean swapArmor(Player player, PlayerHand hand, byte heldSlot, EquipmentSlot armor,
+                             ItemStack held, ItemStack equipped) {
+        final EquipmentSlot handSlot = hand == PlayerHand.MAIN ? EquipmentSlot.MAIN_HAND : EquipmentSlot.OFF_HAND;
+        final int handIndex = getSlotId(handSlot, heldSlot);
+        final int armorIndex = armor.armorSlot();
+        synchronized (this) {
+            if (handIndex != getSlotId(handSlot, player.getHeldSlot())
+                    || !held.equals(itemStacks[handIndex]) || !equipped.equals(itemStacks[armorIndex])) return false;
+            if (held.equals(equipped)) return true;
+
+            // Changing either proposed stack would turn the swap into two independent writes.
+            var armorEvent = new EntityEquipEvent(player, held, armor);
+            EventDispatcher.call(armorEvent);
+            if (!held.equals(armorEvent.getEquippedItem())) return false;
+            var handEvent = new EntityEquipEvent(player, equipped, handSlot);
+            EventDispatcher.call(handEvent);
+            if (!equipped.equals(handEvent.getEquippedItem())) return false;
+
+            // Listeners can change the selected slot or write to either side of the swap.
+            if (handIndex != getSlotId(handSlot, player.getHeldSlot())
+                    || !held.equals(itemStacks[handIndex]) || !equipped.equals(itemStacks[armorIndex])) return false;
+            itemStacks[armorIndex] = held;
+            itemStacks[handIndex] = equipped;
+            player.updateEquipmentAttributes(equipped, held, armor);
+            player.updateEquipmentAttributes(held, equipped, handSlot);
+            player.sendPacketToViewers(new EntityEquipmentPacket(player.getEntityId(), Map.of(armor, held, handSlot, equipped)));
+            sendSlotRefresh(armorIndex, itemStacks[armorIndex]);
+            sendSlotRefresh(handIndex, itemStacks[handIndex]);
+        }
+        EventDispatcher.call(new InventoryItemChangeEvent(this, armorIndex, equipped, held));
+        EventDispatcher.call(new InventoryItemChangeEvent(this, handIndex, held, equipped));
+        return true;
     }
 
     @Override
