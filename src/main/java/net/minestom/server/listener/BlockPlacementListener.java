@@ -180,15 +180,20 @@ public class BlockPlacementListener {
         playerBlockPlaceEvent.consumeBlock(player.getGameMode() != GameMode.CREATIVE);
         playerBlockPlaceEvent.setDoBlockUpdates(blockState.equals(useMaterial.prototype().get(DataComponents.BLOCK_STATE, ItemBlockState.EMPTY)));
         EventDispatcher.call(playerBlockPlaceEvent);
-        if (playerBlockPlaceEvent.isCancelled()) {
-            rollback(player, hand, placementPosition, instance.getBlock(placementPosition), packet.sequence());
+
+        final boolean placed = !playerBlockPlaceEvent.isCancelled() && ChunkUtils.isLoaded(instance.getChunkAt(placementPosition))
+                && instance.placeBlock(new BlockHandler.PlayerPlacement(playerBlockPlaceEvent.getBlock(),
+                        instance.getBlock(placementPosition), instance, placementPosition, player, hand, blockFace,
+                        packet.cursorPositionX(), packet.cursorPositionY(), packet.cursorPositionZ()), playerBlockPlaceEvent.shouldDoBlockUpdates());
+        if (!placed) {
+            if (ChunkUtils.isLoaded(instance.getChunkAt(placementPosition))) {
+                rollback(player, hand, placementPosition, instance.getBlock(placementPosition), packet.sequence());
+            } else {
+                refreshUsedHandSlot(player, hand);
+                player.sendPacket(new AcknowledgeBlockChangePacket(packet.sequence()));
+            }
             return;
         }
-
-        // Place the block
-        Block resultBlock = playerBlockPlaceEvent.getBlock();
-        instance.placeBlock(new BlockHandler.PlayerPlacement(resultBlock, instance.getBlock(placementPosition), instance, placementPosition, player, hand, blockFace,
-                packet.cursorPositionX(), packet.cursorPositionY(), packet.cursorPositionZ()), playerBlockPlaceEvent.shouldDoBlockUpdates());
         player.sendPacket(new AcknowledgeBlockChangePacket(packet.sequence()));
         // Block consuming
         if (playerBlockPlaceEvent.doesConsumeBlock()) {
