@@ -48,11 +48,24 @@ final class RegionFile implements AutoCloseable {
 
     // Cache header data to avoid repeated file I/O
     private final ByteBuffer headerBuffer = ByteBuffer.allocate(HEADER_LENGTH);
-    private boolean headerDirty = false;
+    private @Nullable IOException writeFailure;
 
     public RegionFile(Path path) throws IOException {
-        this.file = new RandomAccessFile(path.toFile(), "rw");
-        readHeader();
+        this(new RandomAccessFile(path.toFile(), "rw"));
+    }
+
+    RegionFile(RandomAccessFile file) throws IOException {
+        this.file = file;
+        try {
+            readHeader();
+        } catch (IOException | RuntimeException e) {
+            try {
+                file.close();
+            } catch (IOException closeFailure) {
+                e.addSuppressed(closeFailure);
+            }
+            throw e;
+        }
     }
 
     public boolean hasChunkData(int chunkX, int chunkZ) {
@@ -103,6 +116,9 @@ final class RegionFile implements AutoCloseable {
 
         lock.lock();
         try {
+            if (writeFailure != null) {
+                throw new IOException("Reopen the region after a failed write", writeFailure);
+            }
             // We don't attempt to reuse the current allocation, just write it to a new position and free the old one.
             int chunkIndex = getChunkIndex(chunkX, chunkZ);
             int oldLocation = locations[chunkIndex];
@@ -114,21 +130,23 @@ final class RegionFile implements AutoCloseable {
             }
             int newLocation = (firstSector << 8) | sectorCount;
 
-            // Mark the sectors as used & free the old sectors
-            markLocation(oldLocation, true);
-            markLocation(newLocation, false);
-
-            // Write the chunk data
+            // Write the chunk first, then publish its location in the on-disk header.
             file.seek((long) firstSector * SECTOR_SIZE);
             file.writeInt(chunkLength);
             file.writeByte(COMPRESSION_ZLIB);
             file.write(dataBytes);
 
-            // Update the header and write it
+            final int timestamp = (int) (System.currentTimeMillis() / 1000);
+            writeHeader(chunkIndex, newLocation, timestamp);
+
+            // Only release the committed sectors once the header write succeeds.
             locations[chunkIndex] = newLocation;
-            // store timestamps in seconds since epoch
-            timestamps[chunkIndex] = (int) (System.currentTimeMillis() / 1000);
-            writeHeader();
+            timestamps[chunkIndex] = timestamp;
+            markLocationInBitSet(newLocation, false);
+            markLocationInBitSet(oldLocation, true);
+        } catch (IOException e) {
+            if (writeFailure == null) writeFailure = e;
+            throw e;
         } finally {
             lock.unlock();
         }
@@ -176,13 +194,9 @@ final class RegionFile implements AutoCloseable {
         for (int i = 0; i < MAX_ENTRY_COUNT; i++) {
             timestamps[i] = headerBuffer.getInt();
         }
-
-        headerDirty = false;
     }
 
-    private void writeHeader() throws IOException {
-        if (!headerDirty) return; // Skip if header hasn't changed
-
+    private void writeHeader(int chunkIndex, int newLocation, int newTimestamp) throws IOException {
         headerBuffer.clear();
 
         // Write locations to buffer
@@ -195,10 +209,11 @@ final class RegionFile implements AutoCloseable {
             headerBuffer.putInt(timestamp);
         }
 
+        headerBuffer.putInt(chunkIndex * Integer.BYTES, newLocation);
+        headerBuffer.putInt((MAX_ENTRY_COUNT + chunkIndex) * Integer.BYTES, newTimestamp);
         // Write entire header in one operation
         file.seek(0);
         file.write(headerBuffer.array());
-        headerDirty = false;
     }
 
     private int findFreeSectors(int length) {
@@ -225,11 +240,6 @@ final class RegionFile implements AutoCloseable {
             file.write(emptySector);
         }
         return startSector;
-    }
-
-    private void markLocation(int location, boolean free) {
-        markLocationInBitSet(location, free);
-        headerDirty = true;
     }
 
     private void markLocationInBitSet(int location, boolean free) {
