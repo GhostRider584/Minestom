@@ -8,11 +8,15 @@ import net.minestom.server.instance.block.Block;
 import net.minestom.server.instance.block.BlockFace;
 import net.minestom.server.instance.block.BlockHandler;
 import net.minestom.server.network.packet.client.play.ClientPlayerBlockPlacementPacket;
+import net.minestom.server.tag.Tag;
 import net.minestom.testing.Env;
 import net.minestom.testing.EnvTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -40,6 +44,31 @@ class BlockHandlerIntegrationTest {
         };
 
         instance.setBlock(blockPosition, Block.STONE.withHandler(handler));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void onPlaceGetsPreviousBlock(boolean withNbt, Env env) {
+        var instance = env.createFlatInstance();
+        var position = new BlockVec(2, 42, 2);
+        var original = withNbt ? Block.STONE.withTag(Tag.String("test"), "previous") : Block.STONE;
+        instance.setBlock(position, original);
+        var previous = new AtomicReference<Block>();
+        var handler = new BlockHandler() {
+            @Override
+            public void onPlace(Placement placement) {
+                previous.set(placement.getPreviousBlock());
+            }
+
+            @Override
+            public Key getKey() {
+                return Key.key("minestom:test");
+            }
+        };
+
+        instance.setBlock(position, Block.DIRT.withHandler(handler));
+
+        assertEquals(original, previous.get());
     }
 
     @Test

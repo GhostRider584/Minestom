@@ -97,6 +97,8 @@ public class DynamicChunk extends Chunk {
 
         this.chunkCache.invalidate();
 
+        final BlockHandler handler = block.handler();
+        final Block previousBlock = handler != null && placement == null ? getBlock(x, y, z) : null;
         Section section = getSectionAt(y);
 
         int sectionRelativeX = globalToSectionRelative(x);
@@ -111,7 +113,6 @@ public class DynamicChunk extends Chunk {
 
         final int index = CoordConversion.chunkBlockIndex(x, y, z);
         // Handler
-        final BlockHandler handler = block.handler();
         final Block lastCachedBlock;
         if (handler != null || block.hasNbt() || block.blockEntityType() != null) {
             lastCachedBlock = this.entries.put(index, block);
@@ -136,7 +137,7 @@ public class DynamicChunk extends Chunk {
             final Block finalBlock = block;
             final Point placePoint = CoordConversion.chunkBlockRelativeGetGlobal(sectionRelativeX, y, sectionRelativeZ, chunkX, chunkZ);
             handler.onPlace(Objects.requireNonNullElseGet(placement,
-                    () -> new BlockHandler.Placement(finalBlock, Objects.requireNonNullElseGet(lastCachedBlock, () -> this.getBlock(placePoint, Condition.TYPE)), instance, placePoint)));
+                    () -> new BlockHandler.Placement(finalBlock, Objects.requireNonNull(previousBlock), instance, placePoint)));
         }
 
         // UpdateHeightMaps
