@@ -73,8 +73,17 @@ public final class PacketWriting {
                                              NetworkBuffer.Type<? super T> type,
                                              int id, T packet,
                                              int compressionThreshold) throws IndexOutOfBoundsException {
-        if (compressionThreshold <= 0) writeUncompressedFormat(buffer, type, id, packet);
-        else writeCompressedFormat(buffer, type, id, packet, compressionThreshold);
+        if (compressionThreshold <= 0) {
+            writeUncompressedFormat(buffer, type, id, packet);
+            return;
+        }
+        final long start = buffer.writeIndex();
+        try {
+            writeCompressedFormat(buffer, type, id, packet, compressionThreshold);
+        } catch (IndexOutOfBoundsException e) {
+            buffer.writeIndex(start);
+            throw e;
+        }
     }
 
     private static <T> void writeUncompressedFormat(NetworkBuffer buffer,
@@ -112,6 +121,11 @@ public final class PacketWriting {
             } finally {
                 PacketVanilla.PACKET_POOL.add(input);
             }
+        }
+        // A pooled buffer can be larger than the limit. Check both lengths before writing the header.
+        final int limit = ServerProperties.MAX_PACKET_SIZE.get();
+        if (packetSize > limit || buffer.writeIndex() - compressedIndex > limit) {
+            throw new IndexOutOfBoundsException("Compressed frame exceeds packet size limit");
         }
         // Packet header (Packet + Data Length)
         buffer.writeAt(compressedIndex, NetworkBuffer.VAR_INT_3, (int) (buffer.writeIndex() - uncompressedIndex));
@@ -191,20 +205,32 @@ public final class PacketWriting {
         final PacketRegistry.PacketInfo<? super T> packetInfo = registry.packetInfo(packet);
         final int id = packetInfo.id();
         final NetworkBuffer.Type<? super T> serializer = packetInfo.serializer();
-        try {
-            writeFramedPacket(tmpBuffer, serializer, id, packet, compressionThreshold);
-            return tmpBuffer.copy(0, tmpBuffer.writeIndex());
-        } catch (IndexOutOfBoundsException _) {
-            final long sizeOf = serializer.sizeOf(packet, tmpBuffer.registries());
-            if (sizeOf > ServerProperties.MAX_PACKET_SIZE.get()) {
-                throw new IllegalStateException("Packet too large: " + sizeOf);
+        final long limit = ServerProperties.MAX_PACKET_SIZE.get();
+        final long start = tmpBuffer.writeIndex();
+        long minimumCapacity = 0;
+        while (true) {
+            try {
+                writeFramedPacket(tmpBuffer, serializer, id, packet, compressionThreshold);
+                if (tmpBuffer.writeIndex() - start > limit) {
+                    throw new IndexOutOfBoundsException("Frame exceeds packet size limit");
+                }
+                return tmpBuffer.copy(0, tmpBuffer.writeIndex());
+            } catch (IndexOutOfBoundsException e) {
+                tmpBuffer.writeIndex(start);
+                final long capacity = tmpBuffer.capacity();
+                if (capacity >= limit) {
+                    throw new IllegalStateException("Packet too large: " + packet.getClass().getName(), e);
+                }
+                if (minimumCapacity == 0) {
+                    final long size = serializer.sizeOf(packet, tmpBuffer.registries());
+                    if (size > limit) {
+                        throw new IllegalStateException("Packet too large: " + size, e);
+                    }
+                    // Reserve space for the three VarInts before the payload.
+                    minimumCapacity = start + size + 15;
+                }
+                tmpBuffer.resize(Math.min(limit, Math.max(minimumCapacity, capacity * 2)));
             }
-            // Add 15 bytes to account for the 3 potential varints in the packet header
-            // Packet Length - Data Length - Packet ID
-            tmpBuffer.resize(sizeOf + 15);
-            tmpBuffer.writeIndex(0);
-            writeFramedPacket(tmpBuffer, serializer, id, packet, compressionThreshold);
-            return tmpBuffer.copy(0, tmpBuffer.writeIndex());
         }
     }
 

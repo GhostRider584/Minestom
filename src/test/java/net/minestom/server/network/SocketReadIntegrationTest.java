@@ -6,6 +6,8 @@ import net.minestom.server.network.packet.PacketWriting;
 import net.minestom.server.network.packet.client.ClientPacket;
 import net.minestom.server.network.packet.client.common.ClientPluginMessagePacket;
 import net.minestom.server.network.packet.client.login.ClientLoginAcknowledgedPacket;
+import net.minestom.server.network.packet.server.common.PluginMessagePacket;
+import net.minestom.server.property.ServerProperties;
 import net.minestom.testing.Env;
 import net.minestom.testing.EnvTest;
 import org.junit.jupiter.api.Assertions;
@@ -14,14 +16,64 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 import java.util.zip.DataFormatException;
+import java.util.zip.Inflater;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @EnvTest
 public class SocketReadIntegrationTest {
+
+    @Test
+    public void trimmedFrameContainsCompleteDeflateStream(Env env) throws DataFormatException {
+        byte[] data = new byte[128 * 1024];
+        new Random(918).nextBytes(data);
+        var packet = new PluginMessagePacket("a", data);
+        var scratch = NetworkBuffer.staticBuffer(6 + 1 + 2 + data.length, env.process());
+        var frame = PacketWriting.allocateTrimmedPacket(scratch, PacketVanilla.SERVER_PACKET_PARSER,
+                ConnectionState.PLAY, packet, 1);
+
+        int framedLength = frame.read(NetworkBuffer.VAR_INT);
+        assertEquals(frame.readableBytes(), framedLength);
+        int plainLength = frame.read(NetworkBuffer.VAR_INT);
+        assertEquals(data.length + 3, plainLength);
+        var inflater = new Inflater();
+        try {
+            inflater.setInput(frame.read(NetworkBuffer.RAW_BYTES));
+            byte[] plain = new byte[plainLength];
+            assertEquals(plainLength, inflater.inflate(plain));
+            assertTrue(inflater.finished());
+            assertEquals(0, inflater.getRemaining());
+            assertArrayEquals(data, Arrays.copyOfRange(plain, 3, plain.length));
+        } finally {
+            inflater.end();
+        }
+    }
+
+    @Test
+    public void expandedFrameMustFitPacketLimit(Env env) {
+        int limit = ServerProperties.MAX_PACKET_SIZE.get();
+        byte[] data = new byte[limit - 20];
+        new Random(772).nextBytes(data);
+        var packet = new PluginMessagePacket("a", data);
+        for (int capacity : new int[]{limit, limit + 1024}) {
+            var scratch = NetworkBuffer.staticBuffer(capacity, env.process());
+            assertThrows(IllegalStateException.class, () -> PacketWriting.allocateTrimmedPacket(
+                    scratch, PacketVanilla.SERVER_PACKET_PARSER, ConnectionState.PLAY, packet, 1));
+            assertEquals(0, scratch.writeIndex());
+            var small = new PluginMessagePacket("a", new byte[16]);
+            var result = PacketWriting.allocateTrimmedPacket(scratch, PacketVanilla.SERVER_PACKET_PARSER,
+                    ConnectionState.PLAY, small, 1);
+            int length = result.read(NetworkBuffer.VAR_INT);
+            assertEquals(length, result.readableBytes());
+        }
+    }
 
     @BeforeAll
     public static void setup(Env env) { // PACKET_POOL

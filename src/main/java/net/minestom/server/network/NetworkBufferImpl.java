@@ -318,6 +318,9 @@ final class NetworkBufferImpl implements NetworkBuffer {
             deflater.setInput(input);
             deflater.finish();
             final int bytes = deflater.deflate(outputBuffer);
+            if (!deflater.finished()) {
+                throw new IndexOutOfBoundsException("Compressed payload exceeds output capacity");
+            }
             output.advanceWrite(bytes);
             return bytes;
         } finally {

@@ -623,6 +623,7 @@ public sealed interface NetworkBuffer permits NetworkBufferImpl {
      * @param length the number of bytes
      * @param output the buffer to write the compressed bytes to
      * @return the number of compressed bytes written
+     * @throws IndexOutOfBoundsException if the compressed data does not fit in {@code output}
      * @throws IllegalArgumentException if either buffer is a dummy, or {@code output} is read-only
      */
     long compress(long start, long length, NetworkBuffer output);
